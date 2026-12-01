@@ -13,6 +13,7 @@ parameters and velocities in place.
 
 import jittor as jt
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+from jittor._runtime import step_capture
 from jittor._runtime.dispatch import register_kernel
 
 
@@ -58,6 +59,10 @@ def _fused_sgd_cuda(entries, lr, momentum, weight_decay, dampening, nesterov, st
     """
     live = [lr] if isinstance(lr, jt.Var) else []
     params = [e[0] for e in entries]
+    # Parameter storage can have deferred readouts of its current bytes.
+    # Preserve them before the fused kernel overwrites its input storage.
+    if not step_capture.active():
+        jt.core._preserve_step_readers(params)
     grads = [e[1] for e in entries]
     vels = [e[2] for e in entries]
     outs = jt.fused_sgd(params, vels, grads, 0.0 if live else float(lr),

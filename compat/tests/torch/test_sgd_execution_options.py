@@ -192,3 +192,36 @@ def test_sgd_added_group_exports_inherited_options(device):
     groups = optimizer.state_dict()['param_groups']
     assert len(groups) == 2
     assert all(group['foreach'] is True and group['fused'] is False for group in groups)
+
+
+
+@pytest.mark.parametrize('device', DEVICES)
+@pytest.mark.parametrize('fused', [None, False, True])
+def test_sgd_keeps_unread_prediction_after_parameter_update(device, fused):
+    from contextlib import nullcontext
+
+    scope = nullcontext()
+    if hasattr(torch, '_torch_compat_install_context'):
+        import jittor
+        scope = jittor.runtime.scope(use_cuda=int(device == 'cuda'), backend_fallback='error')
+    with scope, native_launches(device) as calls:
+        layer = torch.nn.Linear(2, 1).to(device)
+        with torch.no_grad():
+            layer.weight.fill_(0.25)
+            layer.bias.fill_(0.0)
+        inputs = torch.tensor([[1., 2.], [3., 4.]], dtype=torch.float32, device=device)
+        targets = torch.tensor([[0.5], [-0.5]], dtype=torch.float32, device=device)
+        optimizer = torch.optim.SGD(layer.parameters(), lr=0.125, fused=fused)
+        optimizer.zero_grad()
+        prediction = layer(inputs)
+        loss = ((prediction - targets) ** 2).mean()
+        loss.backward()
+        optimizer.step()
+        assert prediction.device.type == device
+        observed = prediction.detach().cpu().numpy().tolist()
+        if device == 'cuda' and hasattr(torch, '_torch_compat_install_context'):
+            assert bool(calls) is (fused is not False)
+        assert observed == [[0.75], [1.75]]
+        allocated(prediction, device)
+        np.testing.assert_array_equal(values(layer.weight), [[-0.625, -0.9375]])
+        np.testing.assert_array_equal(values(layer.bias), [-0.3125])
